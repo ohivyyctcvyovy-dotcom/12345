@@ -636,10 +636,10 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
                     .addOnSuccessListener { result ->
                         val recognized = result.text.trim()
                         recognizer.close()
-                        val hasKana = recognized.any { it in '\\u3040'..'\\u30FF' }
-                        val hasHangul = recognized.any { it in '\\uAC00'..'\\uD7A3' }
+                        val hasKana = recognized.any { it in '\u005cu3040'..'\u005cu30FF' }
+                        val hasHangul = recognized.any { it in '\u005cuAC00'..'\u005cuD7A3' }
                         val appropriate = when (language) {
-                            "ja" -> hasKana || recognized.any { it in '\\u4E00'..'\\u9FFF' }
+                            "ja" -> hasKana || recognized.any { it in '\u005cu4E00'..'\u005cu9FFF' }
                             "ko" -> hasHangul
                             else -> !hasKana && !hasHangul
                         }
