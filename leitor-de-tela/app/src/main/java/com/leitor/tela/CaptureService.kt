@@ -71,6 +71,7 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
     private var selectedArea: RectF? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var pendingSpeechText: String? = null
     private var speechRate = 1.0f
     private var selectedOcrLanguage: String? = null
     // Dimensões reais do display usado pelo MediaProjection, incluindo as barras do sistema.
@@ -476,13 +477,16 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
                 // inteiro da tela, que podia consumir dezenas de MB em celulares modestos.
                 bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 val rowPixels = IntArray(width)
+                val rowBytes = ByteArray(width * pixelStride)
                 for (y in 0 until height) {
+                    buffer.position(y * rowStride)
+                    buffer.get(rowBytes, 0, rowBytes.size)
                     for (x in 0 until width) {
-                        val offset = y * rowStride + x * pixelStride
-                        val red = buffer.get(offset).toInt() and 0xFF
-                        val green = buffer.get(offset + 1).toInt() and 0xFF
-                        val blue = buffer.get(offset + 2).toInt() and 0xFF
-                        val alpha = buffer.get(offset + 3).toInt() and 0xFF
+                        val offset = x * pixelStride
+                        val red = rowBytes[offset].toInt() and 0xFF
+                        val green = rowBytes[offset + 1].toInt() and 0xFF
+                        val blue = rowBytes[offset + 2].toInt() and 0xFF
+                        val alpha = rowBytes[offset + 3].toInt() and 0xFF
                         rowPixels[x] = Color.argb(alpha, red, green, blue)
                     }
                     bitmap!!.setPixels(rowPixels, 0, width, 0, y, width, 1)
@@ -662,14 +666,11 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun cleanRecognizedText(raw: String): String {
+        // Não remova números, pontuação ou linhas curtas: podem fazer parte do texto original.
+        // Apenas retire marcadores decorativos e preserve as quebras entre linhas.
         return raw.lines().map { line ->
-            line.trim()
-                .replace(Regex("^[•●▪◦*]+\\s*"), "")
-                .replace(Regex("^\\s*\\d{1,3}[.)、:]\\s+"), "")
-                .replace(Regex("^[\\-–—_=~·.]+$"), "")
-        }.filter { line ->
-            line.isNotBlank() && !line.matches(Regex("[\\d\\s.,:;!?()\\[\\]{}\\-–—_/\\\\]+"))
-        }.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+            line.trim().replace(Regex("^[•●▪◦*]+\\s*"), "")
+        }.filter { it.isNotBlank() }.joinToString("\n").trim()
     }
 
     private fun detectAndTranslate(originalText: String, preferredLanguage: String? = null) {
@@ -959,10 +960,39 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(text: String) {
-        if (!ttsReady || text.isBlank()) return
-        tts?.language = Locale("pt", "BR")
-        tts?.setSpeechRate(speechRate)
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "texto-capturado")
+        if (text.isBlank()) return
+        val engine = tts
+        if (!ttsReady || engine == null) {
+            pendingSpeechText = text
+            lastDiagnosticReport += "\nVoz aguardando inicialização do mecanismo TTS.\n"
+            return
+        }
+        pendingSpeechText = null
+        engine.language = Locale("pt", "BR")
+        engine.setSpeechRate(speechRate)
+
+        // O Android limita o tamanho de cada solicitação de voz.
+        // Divida somente nos espaços para nunca cortar uma palavra ao meio.
+        val maxChunkLength = 3500
+        val chunks = mutableListOf<String>()
+        val current = StringBuilder()
+        text.split(Regex("\\s+")).forEach { word ->
+            if (current.isNotEmpty() && current.length + 1 + word.length > maxChunkLength) {
+                chunks.add(current.toString())
+                current.setLength(0)
+            }
+            if (current.isNotEmpty()) current.append(' ')
+            current.append(word)
+        }
+        if (current.isNotEmpty()) chunks.add(current.toString())
+
+        chunks.forEachIndexed { index, chunk ->
+            val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val result = engine.speak(chunk, queueMode, null, "leitor-${System.currentTimeMillis()}-$index")
+            if (result == TextToSpeech.ERROR) {
+                lastDiagnosticReport += "\nFalha ao enviar trecho ${index + 1}/${chunks.size} para a voz.\n"
+            }
+        }
     }
 
     private fun removeResult() {
@@ -974,7 +1004,16 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
-        if (ttsReady) { tts?.language = Locale("pt", "BR"); tts?.setSpeechRate(speechRate) }
+        if (ttsReady) {
+            tts?.language = Locale("pt", "BR")
+            tts?.setSpeechRate(speechRate)
+            pendingSpeechText?.let { speak(it) }
+        } else {
+            lastDiagnosticReport += "\nO mecanismo de voz não foi inicializado corretamente.\n"
+            handler.post {
+                Toast.makeText(this, "Não foi possível iniciar a voz do Android. Verifique a síntese de voz nas configurações.", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun createChannel() {
