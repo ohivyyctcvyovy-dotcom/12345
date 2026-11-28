@@ -538,10 +538,18 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
             val screenHeight = captureScreenHeight.takeIf { it > 0 } ?: capturedBitmap.height
             val sx = capturedBitmap.width.toFloat() / screenWidth.toFloat()
             val sy = capturedBitmap.height.toFloat() / screenHeight.toFloat()
-            val left = (area.left * sx).toInt().coerceIn(0, capturedBitmap.width - 1)
-            val top = (area.top * sy).toInt().coerceIn(0, capturedBitmap.height - 1)
-            val right = (area.right * sx).toInt().coerceIn(left + 1, capturedBitmap.width)
-            val bottom = (area.bottom * sy).toInt().coerceIn(top + 1, capturedBitmap.height)
+            // Acrescenta uma pequena margem ao recorte para o OCR não cortar a primeira
+            // ou a última letra quando a seleção termina muito perto dos caracteres.
+            val rawLeft = (area.left * sx).toInt().coerceIn(0, capturedBitmap.width - 1)
+            val rawTop = (area.top * sy).toInt().coerceIn(0, capturedBitmap.height - 1)
+            val rawRight = (area.right * sx).toInt().coerceIn(rawLeft + 1, capturedBitmap.width)
+            val rawBottom = (area.bottom * sy).toInt().coerceIn(rawTop + 1, capturedBitmap.height)
+            val marginX = maxOf(8, ((rawRight - rawLeft) * 0.025f).toInt())
+            val marginY = maxOf(8, ((rawBottom - rawTop) * 0.05f).toInt())
+            val left = (rawLeft - marginX).coerceAtLeast(0)
+            val top = (rawTop - marginY).coerceAtLeast(0)
+            val right = (rawRight + marginX).coerceAtMost(capturedBitmap.width)
+            val bottom = (rawBottom + marginY).coerceAtMost(capturedBitmap.height)
             lastDiagnosticReport = "Captura: ${capturedBitmap.width} × ${capturedBitmap.height}px\n" +
                 "Tela de referência: ${screenWidth} × ${screenHeight}px\n" +
                 "Fator de escala: x=${"%.3f".format(sx)}, y=${"%.3f".format(sy)}\n" +
