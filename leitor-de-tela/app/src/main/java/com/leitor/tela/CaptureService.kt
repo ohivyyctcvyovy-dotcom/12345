@@ -147,7 +147,14 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
             elevation = dp(6).toFloat()
             setOnClickListener {
                 this.visibility = View.INVISIBLE
+                selectedOcrLanguage = getSharedPreferences("reader_ui", Context.MODE_PRIVATE)
+                    .getString("preferred_ocr_language", null)?.takeUnless { it == "auto" }
+                showSelectionOverlay()
+            }
+            setOnLongClickListener {
+                this.visibility = View.INVISIBLE
                 showLanguagePicker()
+                true
             }
         }
         floatingButton = button
@@ -247,6 +254,9 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
                 }
                 setOnClickListener {
                     selectedOcrLanguage = code
+                    getSharedPreferences("reader_ui", Context.MODE_PRIVATE).edit()
+                        .putString("preferred_ocr_language", code ?: "auto").apply()
+                    if (code == null) selectedOcrLanguage = null
                     removeLanguagePicker()
                     showSelectionOverlay()
                 }
@@ -295,112 +305,145 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
     private fun showSelectionOverlay() {
         removeSelectionOverlay()
         val frame = FrameLayout(this)
-        val selector = SelectionView(this) { area ->
-            selectedArea = RectF(area)
-            lastSelectedArea = RectF(area)
-            // Remova a janela depois que o evento ACTION_UP terminar de ser processado.
-            // Remover a própria janela durante o toque pode interromper o fluxo no Android.
-            handler.post {
-                removeSelectionOverlay()
-                handler.postDelayed({ captureOnce() }, 120)
+        val selector = SelectionView(this)
+        frame.addView(selector, FrameLayout.LayoutParams(-1, -1))
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(8), dp(10), dp(18))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xE8171719.toInt())
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), 0xFFD6AD55.toInt())
             }
         }
-        frame.addView(selector, FrameLayout.LayoutParams(-1, -1))
+        fun control(label: String, primary: Boolean, action: () -> Unit) = Button(this).apply {
+            text = label
+            textSize = 12f
+            isAllCaps = false
+            minHeight = 0; minimumHeight = 0
+            setPadding(dp(7), dp(5), dp(7), dp(5))
+            setTextColor(if (primary) 0xFF171719.toInt() else 0xFFFFD778.toInt())
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(if (primary) 0xFFFFD778.toInt() else 0xFF302B25.toInt())
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), 0xFFD6AD55.toInt())
+            }
+            setOnClickListener { action() }
+        }
+        val read = control("LER ÁREA", true) {
+            val area = selector.selection()
+            if (area == null || area.width() < dp(24) || area.height() < dp(24)) {
+                Toast.makeText(this, "Arraste para marcar uma área maior.", Toast.LENGTH_SHORT).show()
+            } else {
+                selectedArea = RectF(area)
+                lastSelectedArea = RectF(area)
+                removeSelectionOverlay()
+                handler.postDelayed({ captureOnce() }, 180)
+            }
+        }
+        val exit = control("SAIR", false) {
+            removeSelectionOverlay()
+            floatingButton?.visibility = View.VISIBLE
+        }
+        val language = control("IDIOMA", false) {
+            removeSelectionOverlay()
+            showLanguagePicker()
+        }
+        controls.addView(read, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+        controls.addView(exit, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+        controls.addView(language, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+        val bottom = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
+        frame.addView(controls, bottom)
         selectionWindow = frame
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
-        try {
-            wm.addView(frame, params)
-        } catch (_: Exception) {
+        try { wm.addView(frame, params) } catch (_: Exception) {
             selectionWindow = null
             floatingButton?.visibility = View.VISIBLE
-            showResult("Não consegui abrir a seleção. Confira a permissão de aparecer sobre outros aplicativos.", false)
+            Toast.makeText(this, "Não consegui abrir a seleção. Confira a permissão de sobreposição.", Toast.LENGTH_LONG).show()
         }
     }
+
     private fun removeSelectionOverlay() {
         selectionWindow?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         selectionWindow = null
     }
-    private inner class SelectionView(context: Context, val onSelected: (RectF) -> Unit) : View(context) {
+
+    private inner class SelectionView(context: Context) : View(context) {
+        private val density = resources.displayMetrics.density
         private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFFFD166.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 5f
+            color = 0xFFFFD166.toInt(); style = Paint.Style.STROKE; strokeWidth = dp(2).toFloat()
         }
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x22FFD166
-            style = Paint.Style.FILL
-        }
-        private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 16f * resources.displayMetrics.density
-        }
-        private val hintBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99000000.toInt() }
-        private var startX = 0f
-        private var startY = 0f
-        private var currentX = 0f
-        private var currentY = 0f
-        private var dragging = false
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x22FFD166; style = Paint.Style.FILL }
+        private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFD166.toInt(); style = Paint.Style.FILL }
+        private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 14f * density }
+        private var rect: RectF? = null
+        private var downX = 0f; private var downY = 0f
+        private var moving = false
+        private var resizeSide = -1 // 0 esquerda, 1 direita, 2 topo, 3 base
+        private var initial: RectF? = null
+        private var started = false
+
+        fun selection(): RectF? = rect?.let { RectF(it) }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val density = resources.displayMetrics.density
-            val label = "Arraste para marcar a área desejada"
-            val labelWidth = hintPaint.measureText(label)
-            val box = RectF(12f * density, 48f * density, labelWidth + 32f * density, 82f * density)
-            canvas.drawRoundRect(box, 10f * density, 10f * density, hintBg)
-            canvas.drawText(label, 22f * density, 70f * density, hintPaint)
-            if (dragging) {
-                val rect = RectF(startX, startY, currentX, currentY).apply { sort() }
-                canvas.drawRoundRect(rect, 5f * density, 5f * density, fill)
-                canvas.drawRoundRect(rect, 5f * density, 5f * density, outline)
+            val label = if (rect == null) "Arraste para selecionar; depois ajuste pelos pontos" else "Ajuste nos pontos e toque em LER ÁREA"
+            val w = hintPaint.measureText(label)
+            val box = RectF(dp(10).toFloat(), dp(42).toFloat(), w + dp(28), dp(76).toFloat())
+            canvas.drawRoundRect(box, dp(9).toFloat(), dp(9).toFloat(), Paint().apply { color = 0xAA000000.toInt() })
+            canvas.drawText(label, dp(18).toFloat(), dp(64).toFloat(), hintPaint)
+            rect?.let { r ->
+                canvas.drawRect(r, fill); canvas.drawRect(r, outline)
+                val radius = dp(5).toFloat()
+                val points = listOf(
+                    r.left to r.centerY(), r.right to r.centerY(),
+                    r.centerX() to r.top, r.centerX() to r.bottom
+                )
+                points.forEach { (x, y) -> canvas.drawCircle(x, y, radius, handlePaint) }
             }
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = event.x; startY = event.y
-                    currentX = event.x; currentY = event.y
-                    dragging = true
-                    invalidate()
-                    return true
+                    downX = event.x; downY = event.y
+                    val r = rect
+                    resizeSide = -1
+                    if (r != null) {
+                        val threshold = dp(22).toFloat()
+                        val candidates = listOf(r.left to r.centerY(), r.right to r.centerY(), r.centerX() to r.top, r.centerX() to r.bottom)
+                        candidates.forEachIndexed { i, p ->
+                            if (kotlin.math.hypot(event.x - p.first, event.y - p.second) <= threshold) resizeSide = i
+                        }
+                    }
+                    moving = true; started = rect == null; initial = rect?.let { RectF(it) }
+                    if (started) rect = RectF(downX, downY, downX, downY)
+                    invalidate(); return true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    currentX = event.x; currentY = event.y
-                    invalidate()
-                    return true
-                }
-                MotionEvent.ACTION_UP -> {
-                    currentX = event.x; currentY = event.y
-                    dragging = false
-                    // Converta coordenadas locais do overlay para coordenadas absolutas
-                    // da tela. Isso evita o deslocamento causado pela barra de status.
-                    val screenPosition = IntArray(2)
-                    getLocationOnScreen(screenPosition)
-                    val rect = RectF(
-                        startX + screenPosition[0],
-                        startY + screenPosition[1],
-                        currentX + screenPosition[0],
-                        currentY + screenPosition[1]
-                    ).apply { sort() }
-                    if (rect.width() >= 20f && rect.height() >= 20f) {
-                        onSelected(rect)
-                    } else {
-                        removeSelectionOverlay()
-                        floatingButton?.visibility = View.VISIBLE
+                    if (!moving) return true
+                    val x = event.x; val y = event.y
+                    val r = rect ?: return true
+                    if (started) { r.set(downX, downY, x, y); r.sort() }
+                    else when (resizeSide) {
+                        0 -> r.left = x.coerceAtMost(r.right - dp(24))
+                        1 -> r.right = x.coerceAtLeast(r.left + dp(24))
+                        2 -> r.top = y.coerceAtMost(r.bottom - dp(24))
+                        3 -> r.bottom = y.coerceAtLeast(r.top + dp(24))
+                        else -> { /* toque fora das alças não desloca a região */ }
                     }
-                    return true
+                    invalidate(); return true
                 }
-                MotionEvent.ACTION_CANCEL -> {
-                    dragging = false
-                    invalidate()
-                    return true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    moving = false
+                    rect?.let { if (it.width() < dp(24) || it.height() < dp(24)) rect = null }
+                    started = false; invalidate(); return true
                 }
             }
             return true
@@ -562,7 +605,7 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
                 capturedBitmap.recycle()
             }
 
-            val recognized = text.orEmpty().trim()
+            val recognized = cleanRecognizedText(text.orEmpty())
             if (recognized.isBlank()) {
                 lastDiagnosticReport += "\nOCR: nenhum texto reconhecido. Idiomas tentados: ${languages.joinToString()}\n"
                 showResult(
@@ -593,7 +636,14 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
                     .addOnSuccessListener { result ->
                         val recognized = result.text.trim()
                         recognizer.close()
-                        if (recognized.isNotBlank()) finishOcr(recognized, language)
+                        val hasKana = recognized.any { it in '\\u3040'..'\\u30FF' }
+                        val hasHangul = recognized.any { it in '\\uAC00'..'\\uD7A3' }
+                        val appropriate = when (language) {
+                            "ja" -> hasKana || recognized.any { it in '\\u4E00'..'\\u9FFF' }
+                            "ko" -> hasHangul
+                            else -> !hasKana && !hasHangul
+                        }
+                        if (recognized.isNotBlank() && (selectedOcrLanguage != null || appropriate)) finishOcr(recognized, language)
                         else runOcr(index + 1)
                     }
                     .addOnFailureListener { error ->
@@ -609,6 +659,17 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
         }
 
         runOcr(0)
+    }
+
+    private fun cleanRecognizedText(raw: String): String {
+        return raw.lines().map { line ->
+            line.trim()
+                .replace(Regex("^[•●▪◦*]+\\s*"), "")
+                .replace(Regex("^\\s*\\d{1,3}[.)、:]\\s+"), "")
+                .replace(Regex("^[\\-–—_=~·.]+$"), "")
+        }.filter { line ->
+            line.isNotBlank() && !line.matches(Regex("[\\d\\s.,:;!?()\\[\\]{}\\-–—_/\\\\]+"))
+        }.joinToString(" ").replace(Regex("\\s+"), " ").trim()
     }
 
     private fun detectAndTranslate(originalText: String, preferredLanguage: String? = null) {
@@ -748,116 +809,16 @@ class CaptureService : Service(), TextToSpeech.OnInitListener {
         handler.post {
             floatingButton?.visibility = View.VISIBLE
             removeResult()
-            val panel = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(12), dp(12), dp(12))
-                setBackgroundColor(Color.TRANSPARENT)
+            val cleaned = cleanRecognizedText(text)
+            if (autoSpeak && cleaned.isNotBlank()) {
+                speak(cleaned)
+            } else if (cleaned.isNotBlank()) {
+                Toast.makeText(this, cleaned.take(150), Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(this, "Não consegui reconhecer texto nessa área. Tente selecionar uma região maior.", Toast.LENGTH_LONG).show()
             }
-            val heading = TextView(this).apply {
-                this.text = "TRADUÇÃO / TEXTO EM PORTUGUÊS"
-                textSize = 14f
-                setTextColor(0xFFD6AD55.toInt())
-            }
-            val body = TextView(this).apply {
-                this.text = text
-                textSize = 16f
-                setTextColor(0xFFFFFFFF.toInt())
-                setTextIsSelectable(true)
-                setPadding(0, 10, 0, 10)
-            }
-            val scroll = ScrollView(this).apply { addView(body) }
-            fun makeControl(iconRes: Int, label: String, action: () -> Unit): LinearLayout {
-                val control = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER
-                    setPadding(dp(3), dp(7), dp(3), dp(5))
-                    isClickable = true
-                    isFocusable = true
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        setColor(0x33101012)
-                        cornerRadius = dp(12).toFloat()
-                        setStroke(dp(1), 0x66D6AD55)
-                    }
-                    setOnClickListener { action() }
-                }
-                val icon = ImageView(this).apply {
-                    setImageResource(iconRes)
-                    setColorFilter(0xFFFFD778.toInt())
-                    scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-                }
-                control.addView(icon, LinearLayout.LayoutParams(dp(25), dp(25)))
-                val caption = TextView(this).apply {
-                    this.text = label
-                    textSize = 8f
-                    gravity = Gravity.CENTER
-                    setTextColor(0xFFFFE7B0.toInt())
-                    setPadding(0, dp(4), 0, 0)
-                    maxLines = 1
-                }
-                control.addView(caption)
-                return control
-            }
-            val controls = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-            }
-            val controlItems = listOf(
-                makeControl(android.R.drawable.ic_menu_camera, "PRINT") { saveDiagnosticFiles() },
-                makeControl(android.R.drawable.ic_media_play, "REPETIR") { speak(text) },
-                makeControl(android.R.drawable.ic_media_ff, "ACELERAR") {
-                    speechRate = (speechRate + 0.15f).coerceAtMost(1.8f)
-                    tts?.setSpeechRate(speechRate)
-                    speak(text)
-                },
-                makeControl(android.R.drawable.ic_media_play, "NORMAL") {
-                    speechRate = 1.0f
-                    tts?.setSpeechRate(speechRate)
-                    speak(text)
-                },
-                makeControl(android.R.drawable.ic_media_pause, "PAUSAR") { tts?.stop() }
-            )
-            controlItems.forEach { item ->
-                controls.addView(item, LinearLayout.LayoutParams(0, dp(58), 1f).apply {
-                    setMargins(dp(3), dp(5), dp(3), dp(5))
-                })
-            }
-            val shareDiagnostic = Button(this).apply {
-                this.text = "COMPARTILHAR PRINT + RELATÓRIO"
-                textSize = 9f
-                minHeight = 0
-                minimumHeight = 0
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-                setTextColor(0xFFFFE7B0.toInt())
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(0x33101012)
-                    cornerRadius = dp(10).toFloat()
-                    setStroke(dp(1), 0x66D6AD55)
-                }
-                setOnClickListener { shareDiagnosticFiles() }
-            }
-            panel.addView(heading)
-            panel.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-            panel.addView(controls, LinearLayout.LayoutParams(-1, dp(68)))
-            if (pendingDiagnosticBitmap != null) {
-                panel.addView(shareDiagnostic, LinearLayout.LayoutParams(-1, dp(38)).apply {
-                    topMargin = dp(3)
-                })
-            }
-            resultWindow = panel
-            val p = WindowManager.LayoutParams(
-                (resources.displayMetrics.widthPixels * 0.88f).toInt(),
-                (resources.displayMetrics.heightPixels * 0.65f).toInt(),
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                PixelFormat.TRANSLUCENT
-            ).apply { gravity = Gravity.CENTER }
-            wm.addView(panel, p)
-            showMovableCloseHandle()
-            lastDiagnosticReport += "\nResultado mostrado ao usuário: ${text.take(2000)}\n"
-            if (autoSpeak) speak(text)
         }
     }
-
 
     // Botão X independente e arrastável: pode ser reposicionado sem mover o painel.
     private fun showMovableCloseHandle() {
