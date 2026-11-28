@@ -87,7 +87,7 @@ class MainActivity : Activity() {
             setTextColor(gold)
         }
         val heroText = TextView(this).apply {
-            text = "Escolha Japonês → Português, Coreano → Português ou Inglês → Português. Quando o Android perguntar o que compartilhar, escolha TELA INTEIRA (não apenas uma janela ou aplicativo). Depois marque com o dedo a área que deseja traduzir."
+            text = "O leitor detecta o idioma e traduz para português automaticamente. Quando o Android perguntar o que compartilhar, escolha TELA INTEIRA. Depois marque a região com o dedo, ajuste pelos quatro pontos e toque em LER ÁREA. A leitura acontece em áudio, sem mostrar o texto reconhecido."
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -113,9 +113,9 @@ class MainActivity : Activity() {
         root.addView(howTitle)
         root.addView(infoCard("01", "Ative o leitor", "Autorize a captura de tela e a exibição sobre outros aplicativos."))
         root.addView(infoCard("02", "Escolha TELA INTEIRA", "Na janela de permissão do Android, selecione compartilhar a tela inteira. Se escolher só um aplicativo, o leitor pode capturar a janela errada."))
-        root.addView(infoCard("03", "Toque no botão LER", "O botão flutuante aparece por cima dos outros aplicativos."))
-        root.addView(infoCard("04", "Escolha o idioma", "Selecione Japonês → Português, Coreano → Português ou Detectar automaticamente."))
-        root.addView(infoCard("05", "Marque o texto", "Arraste do canto superior esquerdo ao inferior direito, incluindo todas as letras e sem cortar as bordas."))
+        root.addView(infoCard("03", "Toque no botão LER", "O botão flutuante abre a seleção de região. Pressione e segure o botão LER para escolher um idioma manualmente."))
+        root.addView(infoCard("04", "Ajuste a região", "Use os pequenos pontos nas quatro bordas para ajustar a área. O idioma é detectado automaticamente; o botão IDIOMA permite definir uma preferência."))
+        root.addView(infoCard("05", "Leia sem janela de texto", "Toque em LER ÁREA para iniciar o áudio. SAIR fecha a seleção; a leitura já iniciada continua falando."))
 
         val stop = actionButton("PARAR LEITOR", false).apply {
             setOnClickListener { stopService(Intent(this@MainActivity, CaptureService::class.java)) }
